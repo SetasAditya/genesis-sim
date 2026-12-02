@@ -10,7 +10,7 @@ from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab_physx.physics.physx_manager_cfg import PhysxCfg
 
-from wetlab_isaaclab.robots.dg5f import dg5f_robot_cfg
+from wetlab_isaaclab.robots.dg5f import MOUNTED_FINGER_ARMATURE_KG_M2, dg5f_robot_cfg
 
 from .pipette_layout import PipetteLayout, default_robot_base_pose
 from .pipette_placement import screen_pipette_layouts
@@ -27,7 +27,8 @@ class RackPipetteEnv(DirectRLEnv):
     """
 
     def __init__(self, *, assets, robot_kind="mounted", num_envs=1, device="cuda:0",
-                 seed=0, layout=None, render_mode=None, base_pose=None):
+                 seed=0, layout=None, render_mode=None, base_pose=None,
+                 mounted_finger_armature=MOUNTED_FINGER_ARMATURE_KG_M2):
         if robot_kind not in ("mounted", "floating"):
             raise ValueError(f"Unsupported rack robot: {robot_kind}")
         if num_envs < 1:
@@ -59,8 +60,9 @@ class RackPipetteEnv(DirectRLEnv):
         robot = dg5f_robot_cfg(
             usd(robot_kind), floating=robot_kind == "floating",
             position=base[:3], orientation=base[3:],
+            mounted_finger_armature=mounted_finger_armature,
         )
-        scene = cabinet_pipette_scene_cfg(
+        scene = self._build_scene(
             robot=robot, pipette_usd=usd("pipette"), tube_usd=usd("tube"),
             num_envs=num_envs, env_spacing=3.0, layout=layout,
         )
@@ -71,9 +73,15 @@ class RackPipetteEnv(DirectRLEnv):
             action_space=1, observation_space=1, compute_final_obs=True,
             ui_window_class_type=None,
             sim=SimulationCfg(device=device, dt=0.01, render_interval=5,
-                              physics=PhysxCfg(solver_type=1, bounce_threshold_velocity=2.0)),
+                              physics=PhysxCfg(
+                                  solver_type=1, bounce_threshold_velocity=2.0,
+                                  gpu_max_rigid_patch_count=2**20,
+                              )),
         )
         super().__init__(cfg, render_mode=render_mode)
+
+    def _build_scene(self, **scene_args):
+        return cabinet_pipette_scene_cfg(**scene_args)
 
     def _configure_gym_env_spaces(self):
         self.robot = self.scene["robot"]

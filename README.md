@@ -110,7 +110,7 @@ env.close()
 ```
 
 Use `Wetlab-Pipette-Rack-Floating-v0` for the floating DG-5F. Actions are batched
-absolute joint positions in `env.joint_names` order, in radians or metres.
+absolute joint positions in `env.joint_names` order, in radians or metres. The rack task uses a 1,048,576-patch PhysX buffer. Mounted DG-5F fingers default to 0.001 kg·m² of armature. For historical mounted configurations, use `mounted_finger_armature=None` to retain the USD value.
 `env.observation_slices` maps names to columns in the privileged state tensor.
 Object positions are relative to each bench's environment origin, orientations
 are XYZW, velocities use SI units and axial force is in newtons.

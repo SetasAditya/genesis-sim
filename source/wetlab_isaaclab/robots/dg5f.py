@@ -1,6 +1,7 @@
 """Isaac Lab configurations for the mounted and floating DG-5F robots."""
 
 import json
+import math
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -12,17 +13,28 @@ if TYPE_CHECKING:
 
 MOUNTED_PALM_LINK = "rl_dg_mount"
 FLOATING_PALM_LINK = "rl_dg_mount"
+MOUNTED_FINGER_ARMATURE_KG_M2 = 0.001
 
 
 def dg5f_robot_cfg(
     usd_path: str | Path,
     *,
     floating: bool = False,
+    mounted_finger_armature: float | None = MOUNTED_FINGER_ARMATURE_KG_M2,
     prim_path: str = "{ENV_REGEX_NS}/Robot",
     position: tuple[float, float, float] = (0.0, 0.0, 0.0),
     orientation: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
 ) -> "ArticulationCfg":
-    """Configure a fixed-root DG-5F USD. The input orientation is WXYZ."""
+    """Configure a fixed-root DG-5F USD with a WXYZ base orientation.
+
+    The mounted finger armature models reflected drive inertia. Pass None to
+    use the USD setting. The floating hand keeps its existing finger and
+    virtual-root settings.
+    """
+    if not floating and mounted_finger_armature is not None and (
+        not math.isfinite(mounted_finger_armature) or mounted_finger_armature < 0
+    ):
+        raise ValueError("Mounted finger armature must be finite and nonnegative")
     contract = json.loads(ROBOT_CONTRACT.read_text())
     mounted = contract["mounted_joints"]
     fingers = [row for row in mounted if row["name"].startswith("rj_dg_")]
@@ -46,6 +58,8 @@ def dg5f_robot_cfg(
             r"root_[xyz]_axis_joint": 0.001,
             r"root_[xyz]_rot_joint": 0.0005,
         }
+    else:
+        cfg.actuators["fingers"].armature = mounted_finger_armature
     return cfg
 
 

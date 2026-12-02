@@ -11,13 +11,31 @@ from isaaclab.app import AppLauncher
 def check(args):
     import gymnasium as gym
     import torch
+    import warp as wp
     import wetlab_isaaclab.tasks
+    from wetlab_isaaclab.robots.dg5f import MOUNTED_FINGER_ARMATURE_KG_M2
     from wetlab_isaaclab.tasks.pipette_layout import PipetteLayout
 
     env = gym.make(f"Wetlab-Pipette-Rack-{args.robot.title()}-v0",
                    assets=args.assets, device=args.device, num_envs=args.num_envs,
-                   layout=PipetteLayout(randomize=False))
+                   layout=PipetteLayout(randomize=False)).unwrapped
     try:
+        physics = env.cfg.sim.physics
+        assert physics.gpu_max_rigid_patch_count == 2**20
+        native_names = env.robot.root_view.shared_metatype.dof_names
+        fingers = [idx for idx, name in enumerate(native_names) if name.startswith("rj_dg_")]
+        assert len(fingers) == 20
+        armature = wp.to_torch(env.robot.root_view.get_dof_armatures())
+        expected = torch.zeros_like(armature)
+        if args.robot == "mounted":
+            expected[:, fingers] = MOUNTED_FINGER_ARMATURE_KG_M2
+        else:
+            for idx, name in enumerate(native_names):
+                if name.endswith("_axis_joint"):
+                    expected[:, idx] = 0.001
+                elif name.endswith("_rot_joint"):
+                    expected[:, idx] = 0.0005
+        torch.testing.assert_close(armature, expected, atol=1e-9, rtol=0)
         obs, _ = env.reset(seed=41)
         joint = env.joint_names.index("R_arm_j7" if args.robot == "mounted" else "root_x_axis_joint")
         pose = env.observation_slices["pipette_pose"]
@@ -69,6 +87,8 @@ def check(args):
         result = dict(robot=args.robot, worlds=args.num_envs, control_steps=args.steps,
                       seconds=seconds, batch_control_steps_s=args.steps / seconds,
                       world_steps_s=args.num_envs * args.steps / seconds,
+                      patch_capacity=physics.gpu_max_rigid_patch_count,
+                      finger_armature_kg_m2=float(armature[0, fingers[0]]),
                       joint_delta=moved.tolist(), pipette_displacement=displacement.tolist())
         args.output.write_text(json.dumps(result, indent=2) + "\n")
         if args.check_evaluator:
@@ -99,7 +119,5 @@ if __name__ == "__main__":
     parser.add_argument("--headless", action="store_true")
     args = parser.parse_args()
     launcher = AppLauncher(args)
-    try:
-        check(args)
-    finally:
-        launcher.app.close()
+    check(args)
+    launcher.app.close()
