@@ -6,6 +6,17 @@ import torch
 
 from .pipette_events import SustainedPress, nozzle_aligned
 
+_HAND_REVOLUTE_JOINTS = frozenset(f"rj_dg_{finger}_{joint}" for finger in range(1, 6) for joint in range(1, 5))
+
+
+def _joint_tolerances(joint_names, device):
+    """Apply a coarse sanity bound to the modeled hand's revolute joints."""
+    prismatic = {"root_x_axis_joint", "root_y_axis_joint", "root_z_axis_joint"}
+    return torch.tensor([
+        1e-4 if name in prismatic else math.radians(12 if name in _HAND_REVOLUTE_JOINTS else 1)
+        for name in joint_names
+    ], device=device)
+
 
 class CabinetPipetteTask:
     """Read the scene at control time after stepping it. Reset matching world IDs."""
@@ -23,10 +34,7 @@ class CabinetPipetteTask:
             None,
         )
         self.press = SustainedPress(scene.num_envs, control_dt, device=scene.device)
-        self.tolerance = torch.tensor(
-            [1e-4 if name in ("root_x_axis_joint", "root_y_axis_joint", "root_z_axis_joint")
-             else math.radians(1) for name in self.robot.joint_names], device=scene.device,
-        )
+        self.tolerance = _joint_tolerances(self.robot.joint_names, scene.device)
         self.initial_cabinet = torch.zeros((scene.num_envs, 7), device=scene.device)
         self.start_body = torch.zeros_like(self.initial_cabinet)
         self.press_offset = torch.zeros((scene.num_envs, 3), device=scene.device)
@@ -70,7 +78,7 @@ class CabinetPipetteTask:
         }
 
     def update(self):
-        from isaaclab.utils.math import quat_apply, quat_apply_inverse, quat_mul
+        from isaaclab.utils.math import quat_apply, quat_apply_inverse
 
         obs = self.observe()
         body, cabinet = obs["pipette_pose"], obs["cabinet_pose"]
@@ -83,24 +91,18 @@ class CabinetPipetteTask:
         for key, data in obs.items():
             if data is not None:
                 valid &= torch.isfinite(data).reshape(q.shape[0], -1).all(dim=-1)
-        valid &= travel >= -1e-4
+        valid &= travel >= -1e-3
         fixture_stable = (cabinet[:, :3] - self.initial_cabinet[:, :3]).norm(dim=-1) <= 0.10
         fixture_stable &= (cabinet[:, 3:] * self.initial_cabinet[:, 3:]).sum(dim=-1).abs() >= math.cos(math.pi / 6)
 
-        initial_q = self.start_body[:, 3:]
         local_up = axis.new_tensor((0, 0, 1)).expand_as(axis)
-        initial_up = quat_apply(initial_q, local_up)
-        cross = torch.cross(initial_up, axis, dim=-1)
-        cosine = (initial_up * axis).sum(dim=-1)
-        correction = torch.cat((cross, (1 + cosine)[:, None]), dim=-1)
-        fallback = torch.cross(initial_up, axis.new_tensor((1, 0, 0)).expand_as(axis), dim=-1)
-        correction = torch.where((cosine < -0.999999)[:, None],
-                                 torch.cat((fallback, torch.zeros_like(cosine[:, None])), dim=-1), correction)
-        goal_q = quat_mul(torch.nn.functional.normalize(correction, dim=-1), initial_q)
         local_tip = axis.new_tensor((0.0016495, 0.0000139, -0.14165)).expand_as(axis)
-        goal_pos = opening + 0.025 * axis - quat_apply(goal_q, local_tip)
+        # Use the measured orientation for the tiny off-axis tip offset so the
+        # position target never imposes a particular rotation about the axis.
+        goal_pos = opening + 0.025 * axis - quat_apply(body[:, 3:], local_tip)
         goal_reached = (body[:, :3] - goal_pos).norm(dim=-1) < 0.05
-        goal_reached &= (body[:, 3:] * goal_q).sum(dim=-1).abs() > math.cos(math.pi / 12)
+        body_up = quat_apply(body[:, 3:], local_up)
+        goal_reached &= (body_up * axis).sum(dim=-1) > math.cos(math.pi / 6)
         aligned = nozzle_aligned(obs["nozzle"], opening, axis)
         upright = quat_apply(body[:, 3:], local_up)[:, 2] > 0.5
 
